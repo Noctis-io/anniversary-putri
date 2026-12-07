@@ -1,0 +1,729 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#070514">
+<title>Happy Anniversary, Putri ♥</title>
+<meta property="og:title" content="Happy Anniversary, Putri ♥">
+<meta property="og:description" content="sentuh untuk menyalakan lentera">
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #070514;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #sound-toggle {
+    position: fixed;
+    top: max(14px, env(safe-area-inset-top));
+    right: max(14px, env(safe-area-inset-right));
+    z-index: 10;
+    border: 1px solid rgba(255, 215, 230, 0.24);
+    background: rgba(15, 9, 28, 0.55);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    color: rgba(255, 230, 238, 0.9);
+    border-radius: 999px;
+    padding: 6px 11px;
+    font: 12px/1 ui-sans-serif, system-ui, -apple-system, sans-serif;
+    cursor: pointer;
+    transition: opacity 0.2s ease, transform 0.15s ease;
+  }
+  #sound-toggle:hover { opacity: 0.9; }
+  #sound-toggle:active { transform: scale(0.96); }
+</style>
+</head>
+<body>
+<button id="sound-toggle" type="button" aria-label="Toggle suara">🔊 Suara</button>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+
+const params = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
+const NAME = (params.get('name') || 'Putri').slice(0, 24);
+
+const LINES = [
+  `happy anniversary, ${NAME} — terima kasih sudah berjalan sejauh ini bersamaku`,
+  'setiap hari bersamamu selalu jadi bagian favorit dalam hidupku',
+  'di antara banyak hal yang berubah, rasaku padamu tetap sama',
+  'terima kasih sudah sabar, hangat, dan selalu jadi rumah paling tenang',
+  'semoga tawa kita hari ini terus berlanjut di tahun-tahun berikutnya',
+  'kalau nanti ada hari yang berat, ingat aku selalu ada di pihakmu',
+  `selamat merayakan kita, hari ini dan seterusnya, ${NAME}`,
+  'I could give you a thousand lanterns, yet none shines brighter than every year I get to spend with you ♥',
+];
+const TOTAL = LINES.length;
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const soundBtn = document.getElementById('sound-toggle');
+
+let W = 0, H = 0, dpr = 1;
+let soundOn = true;
+let audioCtx = null;
+
+// Camera / drag state
+let camYaw = 0, camPitch = 0.06, velYaw = 0;
+let pointerDown = false, isDragging = false, lastX = 0, lastY = 0, movedDist = 0;
+
+// Lantern state
+let litCount = 0;
+let finaleAt = null;
+let currentLine = `Happy Anniversary, ${NAME} ♥`;
+let hintText = 'sentuh untuk menyalakan lentera · geser untuk melihat sekitar';
+let lineStart = performance.now() / 1000;
+
+const lanterns = [];
+const heartLanterns = [];
+const finaleSkyLanterns = [];
+const sparks = [];
+
+// Floating water lanterns resting on the sea surface
+const waterLanterns = [
+  { x: -1.18, z: 1.55, ph: 0.2, scale: 0.88, isRose: false },
+  { x: -0.78, z: 1.25, ph: 1.4, scale: 1.0, isRose: true },
+  { x: -0.45, z: 1.95, ph: 2.6, scale: 0.72, isRose: false },
+  { x: -1.48, z: 2.15, ph: 3.1, scale: 0.65, isRose: true },
+  { x: 0.48, z: 1.85, ph: 0.9, scale: 0.76, isRose: false },
+  { x: 0.82, z: 1.28, ph: 2.1, scale: 1.02, isRose: true },
+  { x: 1.20, z: 1.62, ph: 3.8, scale: 0.86, isRose: false },
+  { x: 1.52, z: 2.20, ph: 4.5, scale: 0.64, isRose: false },
+  { x: -0.24, z: 2.35, ph: 5.0, scale: 0.58, isRose: true },
+  { x: 0.28, z: 2.40, ph: 1.9, scale: 0.58, isRose: false },
+];
+
+const stars = Array.from({ length: 110 }, () => ({
+  x: Math.random(),
+  y: Math.random() * 0.66,
+  r: 0.6 + Math.random() * 1.5,
+  sp: 1.2 + Math.random() * 2.5,
+  ph: Math.random() * Math.PI * 2,
+}));
+const fireflies = Array.from({ length: 28 }, () => ({
+  x: Math.random(),
+  y: 0.56 + Math.random() * 0.34,
+  vx: (Math.random() - 0.5) * 0.02,
+  vy: (Math.random() - 0.5) * 0.015,
+  ph: Math.random() * Math.PI * 2,
+}));
+const bgLanterns = Array.from({ length: 16 }, () => ({
+  x: (Math.random() - 0.5) * 3.6,
+  y: 0.08 + Math.random() * 0.85,
+  z: 2.0 + Math.random() * 2.8,
+  speed: 0.02 + Math.random() * 0.025,
+  sway: Math.random() * Math.PI * 2,
+  scale: 0.45 + Math.random() * 0.42,
+}));
+
+function playChime(idx) {
+  if (!soundOn) return;
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const notes = [523.25, 587.33, 659.25, 783.99, 880.0, 987.77, 1046.5, 1174.66];
+    const now = audioCtx.currentTime;
+    const playTone = (freq, delay, dur, vol) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + delay);
+      gain.gain.setValueAtTime(0.0001, now + delay);
+      gain.gain.exponentialRampToValueAtTime(vol, now + delay + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now + delay);
+      osc.stop(now + delay + dur + 0.05);
+    };
+    const base = notes[idx % notes.length];
+    playTone(base, 0, 1.4, 0.08);
+    playTone(base * 1.5, 0.12, 1.5, 0.045);
+    if (idx === TOTAL - 1) {
+      [523.25, 659.25, 783.99, 1046.5].forEach((f, k) => playTone(f, 0.22 + k * 0.16, 2.4, 0.065));
+    }
+  } catch (_) {}
+}
+
+function heartTarget(i, total) {
+  const t = (i / total) * Math.PI * 2 - Math.PI / 2;
+  const hx = 16 * Math.sin(t) ** 3;
+  const hy = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+  const spreadX = W < 540 ? 0.36 : 0.44;
+  return {
+    tx: (hx / 16) * spreadX,
+    ty: 0.35 + (hy / 16) * 0.24,
+    tz: 1.38,
+  };
+}
+
+function spawnFinaleFormation() {
+  finaleSkyLanterns.length = 0;
+  for (let i = 0; i < 52; i++) {
+    finaleSkyLanterns.push({
+      x: (Math.random() - 0.5) * 3.2,
+      y: -0.05 - Math.random() * 0.25,
+      targetY: 0.08 + Math.random() * 0.86,
+      z: 1.5 + Math.random() * 2.6,
+      speed: 0.14 + Math.random() * 0.18,
+      sway: Math.random() * Math.PI * 2,
+      scale: 0.48 + Math.random() * 0.65,
+      isRose: Math.random() > 0.62,
+    });
+  }
+
+  heartLanterns.length = 0;
+  const H_COUNT = 32;
+  for (let i = 0; i < H_COUNT; i++) {
+    const tgt = heartTarget(i, H_COUNT);
+    heartLanterns.push({
+      x: (Math.random() - 0.5) * 1.4,
+      y: 0.02 + Math.random() * 0.18,
+      z: 1.3 + Math.random() * 0.4,
+      sway: Math.random() * Math.PI * 2,
+      ...tgt,
+    });
+  }
+}
+
+function launchLantern(idx, screenX, screenY) {
+  const worldX = ((screenX / W) - 0.5) * 1.2 - camYaw * 0.7;
+  const target = heartTarget(idx, TOTAL);
+  lanterns.push({
+    idx,
+    x: worldX,
+    y: 0.02,
+    z: 1.2 + Math.random() * 0.5,
+    vx: (Math.random() - 0.5) * 0.05,
+    vy: 0.14 + Math.random() * 0.04,
+    sway: Math.random() * Math.PI * 2,
+    scale: 0.92 + Math.random() * 0.16,
+    ...target,
+  });
+  for (let i = 0; i < 18; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 25 + Math.random() * 65;
+    sparks.push({
+      x: screenX,
+      y: screenY,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp - 28,
+      life: 0.7 + Math.random() * 0.6,
+      maxLife: 1.3,
+      color: Math.random() > 0.4 ? '#ffd28a' : '#ff9ec4',
+    });
+  }
+}
+
+function resize() {
+  W = window.innerWidth;
+  H = window.innerHeight;
+  dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+}
+
+function project(x, y, z) {
+  const dx = x + camYaw * 0.85;
+  const cy = Math.cos(camYaw * 0.35), sy = Math.sin(camYaw * 0.35);
+  const rx = dx * cy - (z - 1.5) * sy;
+  const rz = dx * sy + (z - 1.5) * cy + 1.5;
+  if (rz <= 0.2) return null;
+  const f = 1.6 / rz;
+  const horizonY = H * (0.67 + camPitch * 0.22);
+  const projW = Math.min(W, H * 1.35) * 0.44;
+  return {
+    sx: W / 2 + rx * f * projW,
+    sy: horizonY - y * f * (H * 0.54),
+    f,
+    rz,
+  };
+}
+
+function drawLantern(sx, sy, size, flicker, alpha, isRose) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const glowR = size * 2.4;
+  const g = ctx.createRadialGradient(sx, sy, size * 0.1, sx, sy, glowR);
+  g.addColorStop(0, isRose ? 'rgba(255, 195, 215, 0.92)' : 'rgba(255, 225, 160, 0.92)');
+  g.addColorStop(0.35, isRose ? 'rgba(255, 120, 165, 0.35)' : 'rgba(255, 155, 70, 0.35)');
+  g.addColorStop(1, 'rgba(255, 120, 60, 0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(sx, sy, glowR, 0, Math.PI * 2);
+  ctx.fill();
+
+  const w = size * 0.72;
+  const h = size * 1.02;
+  const grad = ctx.createLinearGradient(sx, sy - h / 2, sx, sy + h / 2);
+  grad.addColorStop(0, isRose ? '#ff9ebb' : '#ffb86c');
+  grad.addColorStop(0.65, isRose ? '#ffd1df' : '#ffe2a8');
+  grad.addColorStop(1, '#fff6dc');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(sx - w * 0.46, sy - h * 0.48);
+  ctx.quadraticCurveTo(sx, sy - h * 0.56, sx + w * 0.46, sy - h * 0.48);
+  ctx.lineTo(sx + w * 0.32, sy + h * 0.46);
+  ctx.lineTo(sx - w * 0.32, sy + h * 0.46);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = `rgba(255, 250, 220, ${0.75 + 0.25 * flicker})`;
+  ctx.beginPath();
+  ctx.arc(sx, sy + h * 0.24, Math.max(1.4, size * 0.13 * (0.9 + 0.2 * flicker)), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawWaterLantern(sx, sy, size, flicker, isRose, T, ph) {
+  ctx.save();
+  ctx.strokeStyle = isRose ? 'rgba(255, 180, 210, 0.22)' : 'rgba(255, 210, 150, 0.22)';
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + size * 0.52, size * (0.95 + 0.12 * Math.sin(T * 2 + ph)), size * 0.24, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const rg = ctx.createRadialGradient(sx, sy + size * 0.7, 1, sx, sy + size * 0.9, size * 1.9);
+  rg.addColorStop(0, isRose ? 'rgba(255, 165, 200, 0.32)' : 'rgba(255, 195, 115, 0.32)');
+  rg.addColorStop(1, 'rgba(255, 150, 100, 0)');
+  ctx.fillStyle = rg;
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + size * 0.85, size * 1.4, size * 0.55, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#24122e';
+  ctx.beginPath();
+  ctx.ellipse(sx, sy + size * 0.44, size * 0.52, size * 0.14, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  drawLantern(sx, sy, size, flicker, 0.94, isRose);
+  ctx.restore();
+}
+
+function drawBoatAndCouple(bx, by, T, scale, isReflection) {
+  ctx.save();
+  ctx.translate(bx, by);
+  if (isReflection) {
+    ctx.scale(scale, -scale * 0.55);
+    ctx.globalAlpha = 0.24;
+  } else {
+    ctx.scale(scale, scale);
+  }
+
+  if (!isReflection) {
+    const cg = ctx.createRadialGradient(0, -24, 4, 0, -24, 62);
+    cg.addColorStop(0, finaleAt !== null ? 'rgba(255, 190, 210, 0.28)' : 'rgba(255, 200, 130, 0.18)');
+    cg.addColorStop(1, 'rgba(255, 160, 100, 0)');
+    ctx.fillStyle = cg;
+    ctx.beginPath();
+    ctx.arc(0, -24, 62, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#0d0716';
+  ctx.strokeStyle = finaleAt !== null ? 'rgba(255, 195, 220, 0.36)' : 'rgba(255, 205, 150, 0.28)';
+  ctx.lineWidth = 1.1;
+
+  // Boy (left)
+  ctx.beginPath();
+  ctx.moveTo(-26, 0);
+  ctx.quadraticCurveTo(-28, -19, -18, -22);
+  ctx.quadraticCurveTo(-11, -21, -9, -12);
+  ctx.lineTo(-8, 0);
+  ctx.closePath();
+  ctx.fill();
+  if (!isReflection) ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(-18, -28, 6.2, 0, Math.PI * 2);
+  ctx.fill();
+  if (!isReflection) ctx.stroke();
+
+  // Girl (right)
+  ctx.beginPath();
+  ctx.moveTo(25, 0);
+  ctx.quadraticCurveTo(27, -18, 17, -21);
+  ctx.quadraticCurveTo(10, -20, 8, -11);
+  ctx.lineTo(7, 0);
+  ctx.closePath();
+  ctx.fill();
+  if (!isReflection) ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(17, -27, 5.8, 0, Math.PI * 2);
+  ctx.fill();
+  if (!isReflection) ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(22.5, -26.5, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (!isReflection) {
+    const fl = 0.7 + 0.3 * Math.sin(T * 6);
+    ctx.fillStyle = `rgba(255, 220, 155, ${0.8 * fl})`;
+    ctx.beginPath();
+    ctx.arc(0, -10, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#12091c';
+  ctx.beginPath();
+  ctx.moveTo(-54, -3);
+  ctx.quadraticCurveTo(0, 2, 54, -3);
+  ctx.quadraticCurveTo(44, 12, 26, 13);
+  ctx.lineTo(-26, 13);
+  ctx.quadraticCurveTo(-44, 12, -54, -3);
+  ctx.closePath();
+  ctx.fill();
+  if (!isReflection) {
+    ctx.strokeStyle = 'rgba(255, 195, 145, 0.32)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+let lastT = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (now - lastT) / 1000);
+  lastT = now;
+  const T = now / 1000;
+
+  if (finaleAt !== null) {
+    camYaw += (0 - camYaw) * Math.min(1, dt * 3);
+    camPitch += (0.06 - camPitch) * Math.min(1, dt * 3);
+  } else if (!isDragging) {
+    camYaw += velYaw * dt;
+    velYaw *= Math.pow(0.08, dt);
+    camYaw = Math.max(-1.0, Math.min(1.0, camYaw));
+  }
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const horizonY = H * (0.67 + camPitch * 0.22);
+
+  const sky = ctx.createLinearGradient(0, 0, 0, horizonY);
+  sky.addColorStop(0, '#070514');
+  sky.addColorStop(0.55, '#170f2e');
+  sky.addColorStop(1, '#2b1636');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, horizonY + 2);
+
+  // Crescent moon
+  const mx = W * 0.82 - camYaw * 35;
+  const my = H * 0.16;
+  const moonR = Math.max(11, Math.min(16, W * 0.025));
+  const mg = ctx.createRadialGradient(mx, my, 4, mx, my, moonR * 3.8);
+  mg.addColorStop(0, 'rgba(255, 238, 210, 0.35)');
+  mg.addColorStop(1, 'rgba(255, 220, 190, 0)');
+  ctx.fillStyle = mg;
+  ctx.beginPath();
+  ctx.arc(mx, my, moonR * 3.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fff1d6';
+  ctx.beginPath();
+  ctx.arc(mx, my, moonR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#0d091e';
+  ctx.beginPath();
+  ctx.arc(mx + moonR * 0.38, my - moonR * 0.22, moonR * 0.88, 0, Math.PI * 2);
+  ctx.fill();
+
+  for (const s of stars) {
+    const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(T * s.sp + s.ph));
+    ctx.fillStyle = `rgba(255, 240, 248, ${tw * 0.8})`;
+    const sx = ((s.x * W - camYaw * 24) % W + W) % W;
+    ctx.beginPath();
+    ctx.arc(sx, s.y * horizonY, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const water = ctx.createLinearGradient(0, horizonY, 0, H);
+  water.addColorStop(0, '#1d102b');
+  water.addColorStop(0.45, '#10091c');
+  water.addColorStop(1, '#06030c');
+  ctx.fillStyle = water;
+  ctx.fillRect(0, horizonY, W, H - horizonY);
+
+  for (const b of bgLanterns) {
+    b.y += b.speed * dt;
+    if (b.y > 1.05) { b.y = 0.05; b.x = (Math.random() - 0.5) * 3.6; }
+    const p = project(b.x + Math.sin(T * 0.7 + b.sway) * 0.04, b.y, b.z);
+    if (!p) continue;
+    const sz = Math.max(4, 14 * p.f * b.scale);
+    drawLantern(p.sx, p.sy, sz, Math.sin(T * 7 + b.sway), 0.5, false);
+    const ry = horizonY + (horizonY - p.sy) * 0.42;
+    if (ry < H) drawLantern(p.sx + Math.sin(T * 3 + b.sway) * 2, ry, sz * 0.8, 0.5, 0.13, false);
+  }
+
+  if (finaleAt !== null) {
+    for (const fl of finaleSkyLanterns) {
+      fl.y += (fl.targetY - fl.y) * Math.min(1, dt * fl.speed * 4);
+      const p = project(fl.x + Math.sin(T * 0.8 + fl.sway) * 0.05, fl.y, fl.z);
+      if (!p) continue;
+      const sz = Math.max(5, 16 * p.f * fl.scale);
+      const flick = 0.5 + 0.5 * Math.sin(T * 8 + fl.sway);
+      drawLantern(p.sx, p.sy, sz, flick, 0.82, fl.isRose);
+      const ry = horizonY + (horizonY - p.sy) * 0.36;
+      if (ry < H) drawLantern(p.sx + Math.sin(T * 3 + fl.sway) * 2, ry, sz * 0.75, flick, 0.14, fl.isRose);
+    }
+  }
+
+  for (const l of lanterns) {
+    if (finaleAt !== null) {
+      l.x += (l.tx - l.x) * Math.min(1, dt * 2.4);
+      l.y += (l.ty - l.y) * Math.min(1, dt * 2.4);
+      l.z += (l.tz - l.z) * Math.min(1, dt * 2.4);
+    } else {
+      l.x += (l.vx + Math.sin(T * 0.9 + l.sway) * 0.025) * dt;
+      l.y = Math.min(0.86, l.y + l.vy * dt);
+      l.vy *= Math.pow(0.82, dt);
+    }
+    const p = project(l.x, l.y, l.z);
+    if (!p) continue;
+    const sz = Math.max(8, (finaleAt !== null ? 12 : 19) * p.f * l.scale);
+    const fl = 0.5 + 0.5 * Math.sin(T * 9 + l.sway);
+    drawLantern(p.sx, p.sy, sz, fl, 0.98, finaleAt !== null || l.idx % 2 === 1);
+    const ry = horizonY + (horizonY - p.sy) * 0.38;
+    if (ry < H) drawLantern(p.sx + Math.sin(T * 4 + l.sway) * 3, ry, sz * 0.8, fl, 0.2, finaleAt !== null);
+  }
+
+  if (finaleAt !== null) {
+    const beat = 1 + 0.045 * Math.max(0, Math.sin(T * 4.2)) ** 4;
+    const prog = Math.min(1, (T - finaleAt) / 1.5);
+    const nGlow = 90;
+    for (let i = 0; i < Math.floor(nGlow * prog); i++) {
+      const h = heartTarget(i, nGlow);
+      const p = project(h.tx * beat, h.ty + (beat - 1) * 0.15, h.tz);
+      if (!p) continue;
+      ctx.fillStyle = `rgba(255, 170, 205, ${0.42 + 0.38 * Math.sin(T * 5 + i)})`;
+      ctx.beginPath();
+      ctx.arc(p.sx, p.sy, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const hl of heartLanterns) {
+      hl.x += (hl.tx * beat - hl.x) * Math.min(1, dt * 2.6);
+      hl.y += (hl.ty - hl.y) * Math.min(1, dt * 2.6);
+      hl.z += (hl.tz - hl.z) * Math.min(1, dt * 2.6);
+      const p = project(hl.x, hl.y, hl.z);
+      if (!p) continue;
+      const fl = 0.5 + 0.5 * Math.sin(T * 8 + hl.sway);
+      drawLantern(p.sx, p.sy, 8.2 * p.f, fl, 0.95, true);
+    }
+  }
+
+  ctx.strokeStyle = 'rgba(255, 190, 215, 0.14)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, horizonY);
+  ctx.lineTo(W, horizonY);
+  ctx.stroke();
+
+  // Floating water lanterns resting on the sea
+  const sortedWater = [...waterLanterns].sort((a, b) => b.z - a.z);
+  for (const wl of sortedWater) {
+    const wx = wl.x + Math.sin(T * 0.45 + wl.ph) * 0.05;
+    const p = project(wx, -0.02, wl.z);
+    if (!p) continue;
+    const bob = Math.sin(T * 1.6 + wl.ph) * 1.8;
+    const waterY = horizonY + (1.6 / wl.z) * Math.max(16, H * 0.04) + bob;
+    const sz = Math.max(6, 12 * p.f * wl.scale);
+    const fl = 0.5 + 0.5 * Math.sin(T * 7.5 + wl.ph);
+    drawWaterLantern(p.sx, waterY, sz, fl, wl.isRose, T, wl.ph);
+  }
+
+  // Boat + couple
+  const boatProj = project(0, -0.02, 1.38);
+  if (boatProj) {
+    const bob = Math.sin(T * 1.4) * 2.4;
+    const boatScale = Math.max(0.82, Math.min(1.35, Math.min(W, H) / 480));
+    const bx = boatProj.sx;
+    const by = horizonY + Math.max(18, H * 0.045) + bob;
+
+    for (let r = 0; r < 2; r++) {
+      const phase = ((T * 0.45 + r * 0.5) % 1);
+      ctx.strokeStyle = `rgba(255, 200, 220, ${(1 - phase) * 0.22})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(bx, by + 13, (46 + phase * 38) * boatScale, (4 + phase * 4) * boatScale, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    drawBoatAndCouple(bx, by + 16, T, boatScale, true);
+    drawBoatAndCouple(bx, by, T, boatScale, false);
+  }
+
+  for (const f of fireflies) {
+    f.x += f.vx * dt; f.y += f.vy * dt;
+    if (f.x < 0 || f.x > 1) f.vx *= -1;
+    if (f.y < 0.55 || f.y > 0.92) f.vy *= -1;
+    const glow = 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(T * 3.5 + f.ph));
+    ctx.fillStyle = `rgba(255, 226, 145, ${glow * 0.75})`;
+    ctx.beginPath();
+    ctx.arc(f.x * W, f.y * H, 1.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const sp = sparks[i];
+    sp.x += sp.vx * dt;
+    sp.y += sp.vy * dt;
+    sp.vy += 85 * dt;
+    sp.life -= dt;
+    if (sp.life <= 0) { sparks.splice(i, 1); continue; }
+    ctx.globalAlpha = Math.max(0, sp.life / sp.maxLife);
+    ctx.fillStyle = sp.color;
+    ctx.beginPath();
+    ctx.arc(sp.x, sp.y, 1.9, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // Subtle top hint before finale
+  if (finaleAt === null) {
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.font = '12px ui-sans-serif, system-ui, -apple-system, sans-serif';
+    ctx.fillStyle = `rgba(255, 232, 240, ${0.42 + 0.16 * Math.sin(T * 2.4)})`;
+    ctx.fillText(hintText, W / 2, Math.max(24, H * 0.05));
+    ctx.restore();
+  }
+
+  // Anniversary text overlay with clean word-wrap
+  const shownChars = Math.floor((T - lineStart) * 28);
+  const txt = currentLine.slice(0, shownChars);
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const fontSize = Math.max(14, Math.min(20, W / 30));
+  ctx.font = `500 ${fontSize}px ui-serif, Georgia, Cambria, serif`;
+  ctx.shadowColor = 'rgba(0,0,0,0.92)';
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = finaleAt !== null ? '#ffd4e6' : '#ffe9d2';
+
+  const maxW = W - 44;
+  if (ctx.measureText(currentLine).width > maxW) {
+    const words = currentLine.split(' ');
+    let p1 = '', p2 = '';
+    for (const w of words) {
+      const test = p1 ? `${p1} ${w}` : w;
+      if (!p2 && ctx.measureText(test).width <= maxW) p1 = test;
+      else p2 = p2 ? `${p2} ${w}` : w;
+    }
+    ctx.fillText(p1.slice(0, shownChars), W / 2, H - 72);
+    if (shownChars > p1.length + 1) {
+      ctx.fillText(p2.slice(0, shownChars - p1.length - 1), W / 2, H - 48);
+    }
+  } else {
+    ctx.fillText(txt, W / 2, H - 56);
+  }
+  ctx.restore();
+
+  // Progress dots
+  const gap = 16;
+  const startDotX = W / 2 - ((TOTAL - 1) * gap) / 2 - 20;
+  const dotY = H - 22;
+  for (let i = 0; i < TOTAL; i++) {
+    const x = startDotX + i * gap;
+    const isLit = i < litCount;
+    const isCurr = i === litCount - 1;
+    ctx.beginPath();
+    ctx.arc(x, dotY, isCurr ? 4 : 2.7, 0, Math.PI * 2);
+    ctx.fillStyle = isCurr ? '#ffd0e2' : isLit ? '#f7a35c' : 'rgba(255,255,255,0.24)';
+    ctx.fill();
+  }
+  ctx.font = '12px ui-monospace, monospace';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = 'rgba(255, 224, 236, 0.88)';
+  ctx.fillText(finaleAt !== null ? `${TOTAL}/${TOTAL} ♥` : `${litCount}/${TOTAL}`, startDotX + TOTAL * gap, dotY + 4);
+}
+
+function triggerNext(sx, sy) {
+  if (finaleAt !== null) {
+    for (let i = 0; i < 16; i++) {
+      const a = Math.random() * Math.PI * 2, sp = 20 + Math.random() * 55;
+      sparks.push({ x: sx, y: sy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 20, life: 0.9, maxLife: 1.0, color: '#ffb3d1' });
+    }
+    playChime(TOTAL - 1);
+    return;
+  }
+  const idx = litCount;
+  launchLantern(idx, sx, sy);
+  playChime(idx);
+  litCount++;
+  currentLine = LINES[idx];
+  lineStart = performance.now() / 1000;
+  if (litCount >= TOTAL) {
+    finaleAt = lineStart;
+    spawnFinaleFormation();
+    isDragging = false;
+    pointerDown = false;
+    velYaw = 0;
+    canvas.style.cursor = 'default';
+  }
+}
+
+canvas.addEventListener('pointerdown', e => {
+  pointerDown = true;
+  isDragging = false;
+  lastX = e.clientX;
+  lastY = e.clientY;
+  movedDist = 0;
+  velYaw = 0;
+  if (canvas.setPointerCapture) canvas.setPointerCapture(e.pointerId);
+});
+
+canvas.addEventListener('pointermove', e => {
+  if (!pointerDown || finaleAt !== null) return;
+  const dx = e.clientX - lastX;
+  const dy = e.clientY - lastY;
+  movedDist += Math.hypot(dx, dy);
+  if (movedDist >= 6) {
+    isDragging = true;
+    camYaw = Math.max(-1.0, Math.min(1.0, camYaw + dx * 0.005));
+    camPitch = Math.max(-0.08, Math.min(0.25, camPitch + dy * 0.002));
+    velYaw = dx * 0.1;
+  }
+  lastX = e.clientX;
+  lastY = e.clientY;
+});
+
+canvas.addEventListener('pointerup', e => {
+  if (!pointerDown) return;
+  pointerDown = false;
+  if (!isDragging && movedDist < 6) {
+    triggerNext(e.clientX, e.clientY);
+  }
+  isDragging = false;
+});
+
+canvas.addEventListener('pointercancel', () => { pointerDown = false; isDragging = false; });
+
+window.addEventListener('keydown', e => {
+  if (e.key === ' ' || e.key === 'Enter') {
+    e.preventDefault();
+    triggerNext(W / 2, H * 0.62);
+  }
+});
+
+soundBtn.addEventListener('click', () => {
+  soundOn = !soundOn;
+  soundBtn.textContent = soundOn ? '🔊 Suara' : '🔇 Bisukan';
+});
+
+resize();
+window.addEventListener('resize', resize);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
